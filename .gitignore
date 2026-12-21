@@ -1,0 +1,12 @@
+models/
+bin/*.exe
+bin/*.exp
+bin/*.lib
+bin/*.pdb
+.venv/
+__pycache__/
+*.pyc
+server.log
+server.pid
+*.obj
+*.log
