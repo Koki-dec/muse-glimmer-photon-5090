@@ -19,18 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-Third-Party Notices:
-
-1. Official Meta model weights are NOT included in this repository. They are
-   downloaded directly from HuggingFace (`meta-models/Muse-Glimmer-1.5-30B-NVFP4`
-   and `meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant`) under Meta's
-   Apache 2.0 License and Muse Glimmer Usage Policy
-   (https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md).
-
-2. `engine/draft_shortlist_jaen_131072.bin` contains a sorted list of 131,072
-   integer token IDs derived from Meta's `tokenizer.json` (Apache 2.0).
-
-3. NVIDIA CUDA Toolkit runtime DLLs are NOT redistributed in this repository;
-   users install CUDA Toolkit 13.0+ locally under NVIDIA's CUDA Toolkit EULA.

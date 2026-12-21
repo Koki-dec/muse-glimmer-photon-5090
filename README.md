@@ -125,7 +125,7 @@ print(resp.choices[0].message.content)
 
 ### ライセンス構成
 
-- **本リポジトリのソースコード**: **MIT License**（[LICENSE](LICENSE)）。
+- **本リポジトリのソースコード**: **MIT License**（[LICENSE](LICENSE) / 第三者ライセンス表記: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 - **同梱バイナリ `engine/draft_shortlist_jaen_131072.bin`**: Meta の `Muse-Glimmer-1.5-30B-NVFP4` に含まれる `tokenizer.json`（**Apache 2.0**）から抽出した 131,072 件のトークン ID リストです（`server/build_shortlist.py` で再生成可能）。
 - **モデル重み（本リポジトリ非同梱）**: `setup.bat` / `download_models.py` が HuggingFace から利用者の環境へ直接ダウンロードします。Meta の **Apache 2.0 License** および [**Muse Glimmer Usage Policy**](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) に従ってください。
 - **Python 依存ライブラリ（`requirements.txt`・非同梱）**: `huggingface_hub` (Apache 2.0), `tokenizers` (Apache 2.0), `jinja2` (BSD-3-Clause), `numpy` (BSD-3-Clause), `Pillow` (MIT-CMU)。
