@@ -397,8 +397,8 @@ struct MgEngine {
                 tree_gvs[l] = dalloc<float>((size_t)MG_TREE_MAX * MG_KVH);
 #endif
             } else {
-                swa_k[l] = dalloc<__nv_bfloat16>((size_t)MG_SWA_WIN * MG_KVDIM);
-                swa_v[l] = dalloc<__nv_bfloat16>((size_t)MG_SWA_WIN * MG_KVDIM);
+                swa_k[l] = dalloc<__nv_bfloat16>((size_t)MG_SWA_RING * MG_KVDIM);
+                swa_v[l] = dalloc<__nv_bfloat16>((size_t)MG_SWA_RING * MG_KVDIM);
                 tree_sk[l] = dalloc<__nv_bfloat16>((size_t)MG_TREE_MAX * MG_KVDIM);
                 tree_sv[l] = dalloc<__nv_bfloat16>((size_t)MG_TREE_MAX * MG_KVDIM);
             }

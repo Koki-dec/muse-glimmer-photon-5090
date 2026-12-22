@@ -236,8 +236,8 @@ struct GenSession {
             int lim = (int)std::min(kv_tokens.size(), prompt.size());
             while (reuse < lim && kv_tokens[reuse] == prompt[reuse]) ++reuse;
             if (reuse >= (int)prompt.size()) reuse = (int)prompt.size() - 1;
-            // SWA ring keeps last 2048 positions; ensure positions [reuse-2048..reuse-1] weren't overwritten!
-            if (reuse > 0 && ((int)kv_tokens.size() - reuse) >= (MG_SWA_WIN - 64)) reuse = 0;
+            // Rolling back is only valid while the window [reuse-2048, reuse) is still intact in the SWA ring
+            if (reuse > 0 && ((int)kv_tokens.size() - reuse) > (MG_SWA_RING - MG_SWA_WIN - 64)) reuse = 0;
             // Also require at least 1 token prefill when prompt changed
             if (reuse < 8) reuse = 0;
         }
@@ -337,6 +337,7 @@ struct GenSession {
 
         if (is_eos(last_pred) || max_new <= 1) {
             st.emitted = 1;
+            kv_tokens.resize((size_t)pos); // last_pred itself is not in the KV cache yet
             return st;
         }
 
