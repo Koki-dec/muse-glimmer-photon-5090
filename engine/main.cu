@@ -276,6 +276,28 @@ struct GenSession {
                 continue;
             }
 #endif
+#ifdef MG_PHOTON_KV
+            // One padded high-throughput pass for the whole tail instead of 32/16/1-token steps
+            if (!d_img_embs && rem >= eng.pf_pad_min && rem != 16 && rem != 32) {
+                int m_pad = (rem <= 128) ? 128 : ((rem <= 256) ? 256 : ((rem <= 384) ? 384 : 512));
+                if (pos + m_pad <= eng.max_ctx) {
+                    int padded[512];
+                    for (int i = 0; i < m_pad; ++i) padded[i] = prompt[off + (size_t)(i % rem)];
+                    bool need_taps = use_spec && (pos + rem > ingest_start);
+                    eng.run_prefill_lt(m_pad, pos, padded, need_taps, std::max(0, ingest_start - pos), true, h_out, rem);
+                    if (scfg.temperature <= 0.0f) {
+                        last_pred = h_out[0];
+                    } else {
+                        get_row_top_cands(eng, 1, MG_VOCAB, h_topk_ws, d_topk_ws);
+                        build_target_probs(h_topk_ws.data(), scfg, probs);
+                        last_pred = sample_from_probs(probs, -1, rng);
+                    }
+                    pos += rem;
+                    off += rem;
+                    continue;
+                }
+            }
+#endif
             int chunk = (rem >= 32) ? 32 : ((rem >= 16) ? 16 : 1);
             if (chunk > rem) chunk = rem;
             bool is_last = (off + chunk == prompt.size());
@@ -612,6 +634,7 @@ int main(int argc, char** argv) {
     int  ph_min_blk = 512;
     bool ph_use_mu = true;
     int  pf_chunk_pref = 2688;
+    int  pf_pad_min = 2;
 #endif
     MgTreeBuildCfg tree_cfg;
     SampleCfg scfg;
@@ -672,6 +695,7 @@ int main(int argc, char** argv) {
         else if (a == "--photon-top-blocks" && i + 1 < nargs) ph_top_blk = std::atoi(args[++i].c_str());
         else if (a == "--photon-min-blocks" && i + 1 < nargs) ph_min_blk = std::atoi(args[++i].c_str());
         else if (a == "--photon-no-mu") ph_use_mu = false;
+        else if (a == "--pf-pad-min" && i + 1 < nargs) pf_pad_min = std::atoi(args[++i].c_str());
         else if (a == "--pf-chunk" && i + 1 < nargs) pf_chunk_pref = std::atoi(args[++i].c_str());
 #endif
         else if (a == "--stdio") stdio_mode = true;
@@ -706,6 +730,7 @@ int main(int argc, char** argv) {
     eng.ph_min_sparse_blk = ph_min_blk;
     eng.ph_use_mu = ph_use_mu;
     eng.pf_chunk_pref = pf_chunk_pref;
+    eng.pf_pad_min = pf_pad_min;
 #endif
     if (!eng.load(target_dir, (spec_mode == "none") ? "" : asst_dir, use_short ? shortlist.c_str() : nullptr, ctx_len)) {
         return 1;
@@ -717,6 +742,13 @@ int main(int argc, char** argv) {
         std::vector<int> dummy = {200000, 128000, 9906};
         std::vector<int> go;
         sess.generate(dummy, {}, 18, {200001}, spec_mode, {0.0f, 0.95f, 64, 0}, false, go, [](int){}, tree_cfg, tree_m, tree_adaptive);
+#ifdef MG_PHOTON_KV
+        // Build every cuBLASLt prefill plan at startup so no chat request pays the one-time algo search
+        for (int n : {100, 200, 300, 500, 1024, 1280, 2048, 2688}) {
+            std::vector<int> wp((size_t)n, 9906); wp[0] = 200000;
+            sess.generate(wp, {}, 1, {200001}, spec_mode, {0.0f, 0.95f, 64, 0}, false, go, [](int){}, tree_cfg, tree_m, tree_adaptive);
+        }
+#endif
         sess.kv_tokens.clear();
         printf("READY ctx=%d shortlist=%d tree_m=%d\n", ctx_len, use_short ? 1 : 0, tree_m);
         fflush(stdout);

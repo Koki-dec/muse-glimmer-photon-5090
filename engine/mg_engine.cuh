@@ -131,6 +131,7 @@ struct MgEngine {
     int      ph_top_blk = 256;
     int      ph_min_sparse_blk = 512;
     bool     ph_use_mu = true;
+    int      pf_pad_min = 2;       // min tail length for the single padded prefill pass (huge value = 32/16/1-token steps)
     int      pf_chunk_pref = 2560; // runtime-tunable: 1280, 2048, 2560, 2688
     // Dedicated M=2048/1024/512 cuBLASLt NVFP4 prefill workspace (v6: BF16 res/ao, zero pf_attn_sp on L2 path!)
     __nv_bfloat16* pf_res_bf16 = nullptr;
@@ -160,7 +161,7 @@ struct MgEngine {
     int*           pf_in_toks = nullptr;
     int*           pf_sub_pos = nullptr;
     cublasLtHandle_t pf_lt = nullptr;
-    PfLtPlan       pf_plans[6][4] = {}; // [0=512, 1=1024, 2=1280, 3=2048, 4=2560, 5=2688][0=qkvg, 1=o, 2=gu, 3=dn]
+    PfLtPlan       pf_plans[9][4] = {}; // [6=128, 7=256, 8=384, 0=512, 1=1024, 2=1280, 3=2048, 4=2560, 5=2688][0=qkvg, 1=o, 2=gu, 3=dn]
 #endif
     int*      d_tree_depth = nullptr;
     uint64_t* d_tree_mask = nullptr;
@@ -732,9 +733,11 @@ struct MgEngine {
 
 #ifdef MG_PHOTON_KV
     // Ultra-fast v6 ZERO-UNPACK cuBLASLt NVFP4 prefill (M=2048/1024/512; 64MB ws) + 1-shot fused FP8 E4M3 v6 (SWA+PHOTON!) + BF16 res/ao!
-    void run_prefill_lt(int M, int pos0, const int* h_toks, bool capture_taps, int ingest_from_local, bool compute_logits, int* h_out_last_id) {
+    void run_prefill_lt(int M, int pos0, const int* h_toks, bool capture_taps, int ingest_from_local, bool compute_logits, int* h_out_last_id, int n_valid = -1) {
+        // Rows [n_valid, M) are causal padding: never committed to SWA ring / edge ring / block means / draft taps
+        if (n_valid < 0) n_valid = M;
         cudaStream_t s = stream;
-        int m_slot = (M == 2688) ? 5 : ((M == 2560) ? 4 : ((M == 2048) ? 3 : ((M == 1280) ? 2 : ((M == 1024) ? 1 : 0))));
+        int m_slot = (M == 128) ? 6 : (M == 256) ? 7 : (M == 384) ? 8 : (M == 2688) ? 5 : ((M == 2560) ? 4 : ((M == 2048) ? 3 : ((M == 1280) ? 2 : ((M == 1024) ? 1 : 0))));
         int n_sub = std::max(1, M / PF_SUB_CHUNK);
         int h_sub[8] = {};
         for (int sc = 0; sc < n_sub; ++sc) h_sub[sc] = pos0 + sc * PF_SUB_CHUNK;
@@ -777,15 +780,15 @@ struct MgEngine {
             pf_run_lt_gemm(pf_plans[m_slot][0], pf_lt, pf_lt_ws, pf_lt_ws_sz, s, lw.qkvg.w_rm, lw.qkvg.w_sf, pf_lt_b, pf_lt_bs, pf_d_bf16);
 
             if (lw.is_global) {
-                pf_photon_init_mu_bf16_kernel<<<MG_KVH, 32, 0, s>>>(pf_d_bf16, pf_rs, lw.qkvg_s2.y, pf_sub_pos, ph[l], ph_use_mu ? M : -1);
+                pf_photon_init_mu_bf16_kernel<<<MG_KVH, 32, 0, s>>>(pf_d_bf16, pf_rs, lw.qkvg_s2.y, pf_sub_pos, ph[l], ph_use_mu ? n_valid : -1);
                 {
                     // 1-shot PHOTON prefill: fused score/select/dequant + in-warp FWHT-128 + gate + BF16 ao
-                    int max_blk_touch = (M + PH_BLK - 2) / PH_BLK + 2;
+                    int max_blk_touch = (n_valid + PH_BLK - 2) / PH_BLK + 2;
                     pf_qk_norm_nope_photon_bf16_kernel<<<dim3(M, 36), 32, 0, s>>>(
-                        pf_d_bf16, pf_rs, lw.qkvg_s2, pf_sub_pos, pf_qrot_bf16, pf_qi8, pf_qsc, ph[l], M);
-                    mg_photon_update_blk_mean_kernel<<<dim3(MG_KVH, max_blk_touch), 32, 0, s>>>(ph[l], pf_sub_pos, M);
+                        pf_d_bf16, pf_rs, lw.qkvg_s2, pf_sub_pos, pf_qrot_bf16, pf_qi8, pf_qsc, ph[l], M, n_valid);
+                    mg_photon_update_blk_mean_kernel<<<dim3(MG_KVH, max_blk_touch), 32, 0, s>>>(ph[l], pf_sub_pos, n_valid);
                     mg_photon_score_blocks_prefill_kernel<<<dim3(MG_KVH, 84), 256, 0, s>>>(
-                        ph[l], pf_qi8, pf_qsc, pf_sub_pos, ph_scores, M, ph_top_blk, ph_min_sparse_blk);
+                        ph[l], pf_qi8, pf_qsc, pf_sub_pos, ph_scores, n_valid, ph_top_blk, ph_min_sparse_blk);
                     mg_photon_select_blocks_prefill_kernel<<<MG_KVH, 256, 0, s>>>(
                         ph[l], ph_scores, pf_sub_pos, ph_sel_ids, ph_top_blk, ph_min_sparse_blk);
                     int vis_end = pos0 + M;
@@ -796,7 +799,7 @@ struct MgEngine {
                     CUDA_CHECK(cudaMemsetAsync(pf_vmax_l2, 0, MG_KVH * 4, s));
                     pf_dq_photon_e4m3_kernel<<<dim3(nb_tot, MG_KVH), 256, 0, s>>>(
                         ph[l], pf_sub_pos, ph_sel_ids, pf_k8_l2, pf_v8_l2, pf_ks8_l2, pf_vs8_l2, pf_vmax_l2,
-                        M, ph_top_blk, ph_min_sparse_blk, PF_PH_MAX_OK);
+                        M, ph_top_blk, ph_min_sparse_blk, PF_PH_MAX_OK, n_valid);
                     pf_attn_e4m3_v6_fused_kernel<false, 32, 16, true><<<dim3(1, MG_KVH, M >> 4), 512, 0, s>>>(
                         pf_qrot_bf16, pf_k8_l2, pf_v8_l2, pf_ks8_l2, pf_vs8_l2, pf_vmax_l2,
                         pf_sub_pos, pf_d_bf16, pf_rs, lw.qkvg_s2.w, pf_ao_bf16,
@@ -812,7 +815,7 @@ struct MgEngine {
                 }
                 pf_qk_norm_rope_write_swa_bf16_e4m3_kernel<<<dim3(M, 36), 64, 0, s>>>(
                     pf_d_bf16, pf_rs, lw.qkvg_s2, pf_sub_pos,
-                    pf_qb, swa_k[l], swa_v[l], pf_k8_l2, pf_v8_l2, pf_ks8_l2, pf_vs8_l2, pf_vmax_l2, M, PF_SWA_MAX_OK);
+                    pf_qb, swa_k[l], swa_v[l], pf_k8_l2, pf_v8_l2, pf_ks8_l2, pf_vs8_l2, pf_vmax_l2, M, PF_SWA_MAX_OK, n_valid);
                 pf_attn_e4m3_v6_fused_kernel<true, 32, 16, false><<<dim3(1, MG_KVH, M >> 4), 512, 0, s>>>(
                     pf_qb, pf_k8_l2, pf_v8_l2, pf_ks8_l2, pf_vs8_l2, pf_vmax_l2,
                     pf_sub_pos, pf_d_bf16, pf_rs, lw.qkvg_s2.w, pf_ao_bf16, M, 0, 0, PF_SWA_MAX_OK);
@@ -846,15 +849,15 @@ struct MgEngine {
                         pf_res_bf16 + (size_t)tap_base * MG_HIDDEN, pf_taps, tap_rows, MG_HIDDEN, DF_MG_TAPS, ti);
             }
             const size_t taps_dim = (size_t)DF_MG_TAPS * MG_HIDDEN;
-            for (int sub = std::max(tap_base, ingest_from_local); sub < M; sub += 32) {
-                int cnt = std::min(32, M - sub);
+            for (int sub = std::max(tap_base, ingest_from_local); sub < n_valid; sub += 32) {
+                int cnt = std::min(32, n_valid - sub);
                 int sub_pos = pos0 + sub;
                 CUDA_CHECK(cudaMemcpyAsync(d_pos0, &sub_pos, 4, cudaMemcpyHostToDevice, s));
                 df.ingest_context_taps(pf_taps + (size_t)(sub - tap_base) * taps_dim, cnt, d_pos0, s);
             }
         }
         if (compute_logits) {
-            pf_bf16_row_to_f32_kernel<<<(MG_HIDDEN + 255) / 256, 256, 0, s>>>(pf_res_bf16 + (size_t)(M - 1) * MG_HIDDEN, ws_res, MG_HIDDEN);
+            pf_bf16_row_to_f32_kernel<<<(MG_HIDDEN + 255) / 256, 256, 0, s>>>(pf_res_bf16 + (size_t)(n_valid - 1) * MG_HIDDEN, ws_res, MG_HIDDEN);
             rmsnorm_quant_512_kernel<false><<<8, 512, 0, s>>>(ws_res, final_norm, ws_xq, ws_xs, ws_rs, 1, MG_HIDDEN, MG_RMS_EPS);
             launch_nvfp4_mma(lm_head, ws_xq, ws_xs, ws_rs, ws_logits, 1, 1, s);
             mg_argmax_rows_kernel<<<1, 256, 0, s>>>(ws_logits, d_out_ids, MG_VOCAB);

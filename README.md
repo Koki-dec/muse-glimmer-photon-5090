@@ -92,6 +92,45 @@ print(resp.choices[0].message.content)
 
 *\*初回のみ `cuBLASLt` アルゴリズム探索が走ります（約 0.17 秒）。26K〜262K の全 5 ケースで日本語＋英数字コードの針探索 **5/5（100%）** を確認。*
 
+### 短い入力の Prefill（2026-12-22 更新）
+
+512 トークンに満たない端数を `32 / 16 / 1` トークンずつ処理していたのを、`128 / 256 / 384 / 512` に揃えた 1 回のパスにまとめました（埋め草の行は KV キャッシュに書き込みません）。
+
+| 入力長 | 更新前 | 更新後 |
+|---|---:|---:|
+| 111 tok | `238 ms` | **`16 ms`** |
+| 173 tok | `242 ms` | **`23 ms`** |
+| 511 tok | `439 ms` | **`43 ms`** |
+| 3,199 tok | `673 ms` | **`237 ms`** |
+
+*端数にも高速パスの近似（下記「正直な開示」）がかかるため、出力は更新前と完全には一致しません。次トークン予測 790 問の正答率は更新前 `69.1%`・更新後 `68.4%` で、統計的に有意な差は見つかっていません。*
+
+### Meta 公式 `muse-inference` との比較（同じ PC・同じ質問・HTTP 経由）
+
+| 項目 | 本エンジン | `muse-inference` 0.1.0rc6 | 差 |
+|---|---:|---:|---:|
+| 生成：コード | **`423 t/s`** | `285 t/s` | 1.5 倍 |
+| 生成：英語の解説 | **`265 t/s`** | `176 t/s` | 1.5 倍 |
+| 生成：日本語の解説 | **`178 t/s`** | `124 t/s` | 1.4 倍 |
+| 最初の 1 トークンまで：約 220 tok 入力 | **`20 ms`** | `60 ms` | 3.0 倍 |
+| 同：約 560 tok | **`55 ms`** | `81 ms` | 1.5 倍 |
+| 同：約 3,200 tok | **`254 ms`** | `425 ms` | 1.7 倍 |
+| 同：約 8,200 tok | **`620 ms`** | `1,153 ms` | 1.9 倍 |
+
+*RTX 5090（`448.5 W` 制限）、1 リクエストずつ、temperature 0、生成は各 6 問 × 400 tok。prefill は中央値。両者とも NVFP4 ＋ DFlash-2。公式版は WSL2（Ubuntu 24.04）・context 49,152、本エンジンは Windows・context 1,048,576。公式版は 3 万 tok 以上でこの PC の VRAM が不足したとみられ極端に遅くなったため、比較から外しています。*
+
+### 他エンジンの公表値との比較（Prefill・t/s・参考）
+
+| エンジン | 512 | 2K | 8K | 32K | 128K |
+|---|---:|---:|---:|---:|---:|
+| 本エンジン | `12,100` | `13,300` | `13,600` | **`13,500`** | **`13,400`** |
+| [mengine](https://github.com/satellitedown/mengine)（既定は改変版の重み） | **`13,589`** | **`16,364`** | `15,445` | `12,562` | — |
+| [surya501/muse-glimmer-5090](https://github.com/surya501/muse-glimmer-5090) | `11,119` | `16,101` | **`15,743`** | — | — |
+| [vLLM 改（mxfp0）](https://github.com/mxfp0/Muse-Glimmer-1.5-30B-NVFP4-RTX-5090) | — | — | — | `10,829` | `9,079`（105K） |
+| [Meta 公式の公称値](https://research.meta.ai/blog/muse-glimmer-1-5)（NVFP4） | `10,400` | `12,900` | `11,600` | `10,000` | `6,800` |
+
+*本エンジン以外は各プロジェクトの公表値で、環境・電力・測り方は揃っていません。短〜中程度の入力では `mengine` や `surya501` のほうが速く、本エンジンは KV キャッシュを圧縮する代わりに長文で速度が落ちにくいのが特徴です。*
+
 ### Decode（出力生成・`DFlash-2` Tree M=48 + Prompt Lookup）
 
 | タスク | 速度 | 備考 |
@@ -116,6 +155,7 @@ print(resp.choices[0].message.content)
 **完全無劣化（BF16 公式リファレンスとビット完全一致）ではありません。** 次の近似を含みます。
 - **Global 13 層 KV 圧縮（prefill / decode 共通）**：`TQ4-K / TQ3-V` 量子化 ＋ 上位 `512` ブロック（約 `8,192` tok）選択。全トークンに薄く分散した情報を一括集計するタスクではフル KV より落ちる可能性があります。
 - **Attention 入力の W4A4 化**：公式レシピでは `qkvg` / `o` 入力は BF16（W4A16）ですが、本エンジンでは動的 NVFP4（W4A4）にしています。
+- **実行ごとの揺れ**：temperature 0 でも、同じ入力の出力が途中から変わることがあります（48 tok の継続 30 件で、2 回の実行が全文一致したのは 14 件。最初の 1 tok は 30/30 一致）。
 - **プレフィル高速化近似（prefill 専用）**：Attention 内 FP8 E4M3 化＋`ex2.approx`、`BF16` 残差、`M=2688` チャンク共有ブロック選択。
 - **実測済みの整合性**：BF16 Attention 参照（`v3`）との比較では短文 3 タスク（日本語・英語・Python）で **`768/768` トークン（100%）完全一致**、日本語長文 NIAH（`26K / 88K / 131K / 262K`）で **`5/5`（100%）** 正確抽出、HumanEval40（768 tok 上限）で **`85.0%`（34/40, 平均 447 t/s）** を確認済みです。長文全体の PPL や RULER 系集計ベンチは未計測です。
 
@@ -154,6 +194,8 @@ Single-GPU `sm_120a` CUDA inference engine for **Meta Muse Glimmer 1.5 30B NVFP4
 - **Measured (Official Standard Meta NVFP4, `448.5 W` power cap, 1M ctx)**:
   - **Load**: `5.66 s` (`29.04 GiB` VRAM used / `2.78 GiB` free)
   - **Prefill**: `13,280 t/s` @ `26K` steady · `12,740 t/s` @ `88K` · `13,117 t/s` @ `131K` · `12,995 t/s` @ `262K` (`20.18 s`)
+  - **Short-prompt prefill (2026-12-22)**: `16 ms` @ `111` · `43 ms` @ `511` · `237 ms` @ `3,199` tok (was `238` / `439` / `673 ms`); output is not bit-identical to the previous build
+  - **vs. Meta `muse-inference` 0.1.0rc6 on the same PC** (greedy, single request): decode `423 / 265 / 178 t/s` vs `285 / 176 / 124 t/s` (code / EN / JA); time to first token `20 ms` vs `60 ms` @ ~220 tok, `620 ms` vs `1,153 ms` @ ~8.2K tok
   - **Decode**: `212–214 t/s` (EN/JA prose) · `391 t/s` (code edit) · **`581 t/s`** (Python coding) · `379–511 t/s` (`26K–262K` NIAH)
   - **Fidelity**: `768/768` (100%) greedy token match vs BF16-attention reference on short EN/JA/Code; `5/5` (100%) NIAH recall up to `262K`.
 - **Quickstart**: Run `setup.bat` → `start.bat`.

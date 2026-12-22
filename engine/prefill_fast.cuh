@@ -559,7 +559,7 @@ __global__ void pf_qk_norm_nope_photon_bf16_kernel(
     const __nv_bfloat16* __restrict__ qkvg_bf16, const float* __restrict__ in_rs, float4 qs2,
     const int* __restrict__ pos0_dev,
     __nv_bfloat16* __restrict__ qrot_bf16_out, int8_t* __restrict__ qi8_out, float* __restrict__ qsc_out,
-    MgPhotonLayer pl, int M)
+    MgPhotonLayer pl, int M, int n_valid)
 {
     const int t = blockIdx.x, h = blockIdx.y, ln = threadIdx.x;
     const __nv_bfloat16* row = qkvg_bf16 + (size_t)t * MG_QKVG_DIM;
@@ -588,6 +588,8 @@ __global__ void pf_qk_norm_nope_photon_bf16_kernel(
         return;
     }
     int pos = *pos0_dev + t;
+    // v8: pad rows never touch the exact-edge ring; only the final PH_ER real rows own a slot (no write race)
+    const bool own_edge = (t < n_valid) && (pos < PH_ES || t >= n_valid - PH_ER);
     if (h < 34) {
         int kh = h - 32; PhVec128 k, mu;
         load_vec(MG_QDIM + (size_t)kh * MG_HD, rt * qs2.y, k);
@@ -598,6 +600,7 @@ __global__ void pf_qk_norm_nope_photon_bf16_kernel(
         k.rotate(false);
         size_t tok = (size_t)kh * pl.max_ctx + pos;
         k.encode_tq4(pl.k4 + tok * PH_K_BYTES, pl.ks + tok);
+        if (!own_edge) return;
         int eslot = ph_edge_slot(pos);
         k.store_bf16(pl.ek + ((size_t)kh * PH_CAP + eslot) * MG_HD);
         if (kh == 0 && ln == 0) pl.ep[eslot] = pos;
@@ -608,6 +611,7 @@ __global__ void pf_qk_norm_nope_photon_bf16_kernel(
     v.rotate(false);
     size_t tok = (size_t)vh * pl.max_ctx + pos;
     v.encode_tq3(pl.v3 + tok * PH_V_BYTES, pl.vs + tok);
+    if (!own_edge) return;
     int eslot = ph_edge_slot(pos);
     v.store_bf16(pl.ev + ((size_t)vh * PH_CAP + eslot) * MG_HD);
 }
@@ -1337,7 +1341,7 @@ __global__ void pf_dq_photon_e4m3_kernel(
     MgPhotonLayer pl, const int* __restrict__ pos0_dev, const int* __restrict__ sel_ids,
     uint8_t* __restrict__ out_k, uint8_t* __restrict__ out_v,
     float* __restrict__ out_ks, float* __restrict__ out_vs, float* __restrict__ vs_max,
-    int M, int top_blk, int min_sparse_blk, int max_out_keys)
+    int M, int top_blk, int min_sparse_blk, int max_out_keys, int n_valid)
 {
     const int bi = blockIdx.x, kh = blockIdx.y, tid = threadIdx.x;
     const int key_in_blk = tid >> 4, sub = tid & 15, d0 = sub * 8;
@@ -1360,7 +1364,7 @@ __global__ void pf_dq_photon_e4m3_kernel(
     }
     static constexpr float c4[8] = {0.1284f,0.3881f,0.6568f,0.9424f,1.2562f,1.6180f,2.0690f,2.7326f};
     static constexpr float c3[4] = {0.2450942f,0.7560053f,1.3439093f,2.1519927f};
-    bool edge = (p < PH_ES) || ((vis_end - 1 - p) < PH_ER);
+    bool edge = (p < PH_ES) || ((pos0 + n_valid - 1 - p) < PH_ER);
     int eslot = edge ? ph_edge_slot(p) : 0;
     float my_vs = 0.0f;
     if (edge && pl.ep[eslot] == p) {
@@ -2167,7 +2171,7 @@ __global__ void pf_qk_norm_rope_write_swa_bf16_e4m3_kernel(
     __nv_bfloat16* __restrict__ q_out, __nv_bfloat16* __restrict__ k_ring, __nv_bfloat16* __restrict__ v_ring,
     uint8_t* __restrict__ out_k, uint8_t* __restrict__ out_v,
     float* __restrict__ out_ks, float* __restrict__ out_vs, float* __restrict__ vs_max,
-    int M, int max_out_keys)
+    int M, int max_out_keys, int n_valid)
 {
     const int t = blockIdx.x, h = blockIdx.y, i = threadIdx.x;
     const int pos0 = *pos0_dev, pos = pos0 + t;
@@ -2181,7 +2185,7 @@ __global__ void pf_qk_norm_rope_write_swa_bf16_e4m3_kernel(
         float v0 = __bfloat162float(row[base + i]) * sc;
         float v1 = __bfloat162float(row[base + i + 64]) * sc;
         __nv_bfloat16* vd = v_ring + (size_t)(pos & MG_SWA_MASK) * MG_KVDIM + vh * MG_HD;
-        vd[i] = __float2bfloat16(v0); vd[i + 64] = __float2bfloat16(v1);
+        if (t < n_valid) { vd[i] = __float2bfloat16(v0); vd[i + 64] = __float2bfloat16(v1); }
         float am = warp_max_f32(fmaxf(fabsf(v0), fabsf(v1)));
         if ((i & 31) == 0) ws[i >> 5] = am;
         __syncthreads();
@@ -2215,7 +2219,7 @@ __global__ void pf_qk_norm_rope_write_swa_bf16_e4m3_kernel(
     } else {
         int kh = h - 32;
         __nv_bfloat16* kd = k_ring + (size_t)(pos & MG_SWA_MASK) * MG_KVDIM + kh * MG_HD;
-        kd[i] = __float2bfloat16(r0); kd[i + 64] = __float2bfloat16(r1);
+        if (t < n_valid) { kd[i] = __float2bfloat16(r0); kd[i + 64] = __float2bfloat16(r1); }
         float am = warp_max_f32(fmaxf(fabsf(r0), fabsf(r1)));
         __syncthreads();
         if ((i & 31) == 0) ws[i >> 5] = am;
