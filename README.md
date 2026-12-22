@@ -105,31 +105,38 @@ print(resp.choices[0].message.content)
 
 *端数にも高速パスの近似（下記「正直な開示」）がかかるため、出力は更新前と完全には一致しません。次トークン予測 790 問の正答率は更新前 `69.1%`・更新後 `68.4%` で、統計的に有意な差は見つかっていません。*
 
-### Meta 公式 `muse-inference` との比較（同じ PC・同じ質問・HTTP 経由）
+### Basalt / `muse-inference` との比較（同じ PC・同じ質問）
 
-| 項目 | 本エンジン | `muse-inference` 0.1.0rc6 | 差 |
+| 項目 | 本エンジン | Basalt 0.10.0 | `muse-inference` 0.1.0rc6 |
 |---|---:|---:|---:|
-| 生成：コード | **`423 t/s`** | `285 t/s` | 1.5 倍 |
-| 生成：英語の解説 | **`265 t/s`** | `176 t/s` | 1.5 倍 |
-| 生成：日本語の解説 | **`178 t/s`** | `124 t/s` | 1.4 倍 |
-| 最初の 1 トークンまで：約 220 tok 入力 | **`20 ms`** | `60 ms` | 3.0 倍 |
-| 同：約 560 tok | **`55 ms`** | `81 ms` | 1.5 倍 |
-| 同：約 3,200 tok | **`254 ms`** | `425 ms` | 1.7 倍 |
-| 同：約 8,200 tok | **`620 ms`** | `1,153 ms` | 1.9 倍 |
+| TTFT 220 tok | **`30 ms`** | `71 ms` | `60 ms` |
+| Prefill 3K | **`12,480`** | `10,890` | `7,420` |
+| Prefill 8K | **`13,180`** | `11,430` | `7,080` |
+| Prefill 30K | **`13,150`** | `10,310` | – |
+| Prefill 100K | **`13,100`** | `7,260` | – |
+| Decode コード | **`421`** | `388` | `285` |
+| Decode 英語 | **`264`** | `248` | `176` |
+| Decode 日本語 | `171` | **`175`** | `124` |
+| Decode JSON | `809` | **`912`** | – |
+| Decode コード @100K ctx | **`292`** | `145` | – |
+| Decode 英語 @100K ctx | **`225`** | `106` | – |
 
-*RTX 5090（`448.5 W` 制限）、1 リクエストずつ、temperature 0、生成は各 6 問 × 400 tok。prefill は中央値。両者とも NVFP4 ＋ DFlash-2。公式版は WSL2（Ubuntu 24.04）・context 49,152、本エンジンは Windows・context 1,048,576。公式版は 3 万 tok 以上でこの PC の VRAM が不足したとみられ極端に遅くなったため、比較から外しています。*
+*2026-12-22 計測。単位は t/s（TTFT のみ ms）、太字は各行の最速。RTX 5090（`448.5 W` 制限）、1 リクエストずつ、greedy、全て NVFP4 ＋ DFlash-2。JSON 以外は HTTP 経由で、Prefill は入力 tok 数 ÷ 最初の 1 トークンまでの時間（中央値）。Decode は各 6 問 × 400 tok、`@100K ctx` は 1 問 × 500 tok × 2 回。JSON は [Basalt](https://github.com/jesdga95/basalt) 付属の `struct` を各エンジンで直接実行した値で、出力長は異なります（本エンジン 6,219 tok、Basalt 7,456 tok）。*
+
+*Basalt は公式 pack・Windows で、KV `fp16`（262K ctx）と `nvfp4`（1M ctx）の速いほうを掲載（JSON と `@100K ctx` は `fp16` のみ）。`muse-inference` は WSL2・49K ctx で、30K 以上はこの PC では VRAM 不足とみられ除外、JSON は未計測です。本エンジンは KV キャッシュを圧縮する近似方式のため、出力は他と同一ではありません。Basalt の `fp16` KV にはこの近似がなく、長文での精度の差は比較していません。*
 
 ### 他エンジンの公表値との比較（Prefill・t/s・参考）
 
 | エンジン | 512 | 2K | 8K | 32K | 128K |
 |---|---:|---:|---:|---:|---:|
 | 本エンジン | `12,100` | `13,300` | `13,600` | **`13,500`** | **`13,400`** |
-| [mengine](https://github.com/satellitedown/mengine)（既定は改変版の重み） | **`13,589`** | **`16,364`** | `15,445` | `12,562` | — |
+| [mengine](https://github.com/satellitedown/mengine)（既定は改変版の重み） | **`13,589`** | `16,364` | `15,445` | `12,562` | — |
 | [surya501/muse-glimmer-5090](https://github.com/surya501/muse-glimmer-5090) | `11,119` | `16,101` | **`15,743`** | — | — |
+| [glimmer-rs-5090](https://github.com/jbrower95/glimmer-rs-5090) | — | **`17,730`** | — | — | — |
 | [vLLM 改（mxfp0）](https://github.com/mxfp0/Muse-Glimmer-1.5-30B-NVFP4-RTX-5090) | — | — | — | `10,829` | `9,079`（105K） |
 | [Meta 公式の公称値](https://research.meta.ai/blog/muse-glimmer-1-5)（NVFP4） | `10,400` | `12,900` | `11,600` | `10,000` | `6,800` |
 
-*本エンジン以外は各プロジェクトの公表値で、環境・電力・測り方は揃っていません。短〜中程度の入力では `mengine` や `surya501` のほうが速く、本エンジンは KV キャッシュを圧縮する代わりに長文で速度が落ちにくいのが特徴です。*
+*本エンジン以外は各プロジェクトの公表値で、環境・電力・測り方は揃っていません。短〜中程度の入力では `mengine`・`surya501`・`glimmer-rs` のほうが速く（`glimmer-rs` は 262K で `5,414 t/s` と公表）、本エンジンは KV キャッシュを圧縮する代わりに長文で速度が落ちにくいのが特徴です。*
 
 ### Decode（出力生成・`DFlash-2` Tree M=48 + Prompt Lookup）
 
@@ -195,7 +202,7 @@ Single-GPU `sm_120a` CUDA inference engine for **Meta Muse Glimmer 1.5 30B NVFP4
   - **Load**: `5.66 s` (`29.04 GiB` VRAM used / `2.78 GiB` free)
   - **Prefill**: `13,280 t/s` @ `26K` steady · `12,740 t/s` @ `88K` · `13,117 t/s` @ `131K` · `12,995 t/s` @ `262K` (`20.18 s`)
   - **Short-prompt prefill (2026-12-22)**: `16 ms` @ `111` · `43 ms` @ `511` · `237 ms` @ `3,199` tok (was `238` / `439` / `673 ms`); output is not bit-identical to the previous build
-  - **vs. Meta `muse-inference` 0.1.0rc6 on the same PC** (greedy, single request): decode `423 / 265 / 178 t/s` vs `285 / 176 / 124 t/s` (code / EN / JA); time to first token `20 ms` vs `60 ms` @ ~220 tok, `620 ms` vs `1,153 ms` @ ~8.2K tok
+  - **vs. Basalt 0.10.0 / Meta `muse-inference` 0.1.0rc6 on the same PC** (greedy, single request): decode code `421 / 388 / 285 t/s`, EN `264 / 248 / 176`, JA `171 / 175 / 124`; JSON `809 / 912 / —` (Basalt is faster); prefill @ 100K `13,100 / 7,260 / — t/s`. This engine uses approximate KV compression
   - **Decode**: `212–214 t/s` (EN/JA prose) · `391 t/s` (code edit) · **`581 t/s`** (Python coding) · `379–511 t/s` (`26K–262K` NIAH)
   - **Fidelity**: `768/768` (100%) greedy token match vs BF16-attention reference on short EN/JA/Code; `5/5` (100%) NIAH recall up to `262K`.
 - **Quickstart**: Run `setup.bat` → `start.bat`.
