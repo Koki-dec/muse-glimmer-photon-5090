@@ -631,7 +631,7 @@ int main(int argc, char** argv) {
     bool stdio_mode = false;
     int  tree_m = 0;
 #ifdef MG_PHOTON_KV
-    int  ph_top_blk = 512;
+    int  ph_top_blk = 16384;
     int  ph_min_blk = 512;
     bool ph_use_mu = true;
     int  pf_chunk_pref = 2688;
@@ -651,7 +651,7 @@ int main(int argc, char** argv) {
                    "  --ctx <int>               Max context length (up to 1048576; default: 131072)\n"
                    "  --spec <auto|dflash|none> Speculative decoding mode (default: auto)\n"
                    "  --tree-m <int>            Speculative tree budget (e.g. 48)\n"
-                   "  --photon-top-blocks <int> Selected global KV blocks, 0..512 (default: 512)\n"
+                   "  --photon-top-blocks <int> Selected global KV blocks, 0..16384 (default: 16384 = no selection up to 262K tokens; 512 = fastest, less accurate)\n"
                    "  --photon-min-blocks <int> Min blocks before sparse selection (default: 512)\n"
                    "  --pf-chunk <int>          Prefill chunk: 512|1024|1280|2048|2560|2688 (default: 2688)\n"
                    "  --stdio                   Run persistent line-protocol server mode (used by server.py)\n"

@@ -67,7 +67,7 @@ print(resp.choices[0].message.content)
 | `MG_ALLOW_LOCAL_IMAGE_PATH` | `0` | 既定は `data:` / 公開 `http(s)://` 画像のみ許可（プライベートIP・ローカルパス遮断） |
 | `MG_CTX` | `1048576` | 最大コンテキスト長（VRAM 節約したい場合は `262144` 等） |
 | `MG_PF_CHUNK` | `2688` | プレフィルチャンク（対応値: `512, 1024, 1280, 2048, 2560, 2688`） |
-| `MG_PHOTON_TOP_BLK` | `512` | Global 13 層で選択する上位ブロック数（最大 `512`、1 ブロック = 16 tok） |
+| `MG_PHOTON_TOP_BLK` | `16384` | Global 13 層で読むブロック数の上限（最大 `16384` = 262K tok、1 ブロック = 16 tok）。`512` で最速・長文精度は低下 |
 | `MG_MODEL_DIR` / `MG_ASST_DIR` | `models\...` | モデル格納先の上書き |
 | `MG_CUDA_BIN` | 自動検出 | CUDA 13+ の `bin\x64` を明示指定 |
 
@@ -80,33 +80,38 @@ print(resp.choices[0].message.content)
 - **VRAM 使用量**: `29.04 GiB` 使用 / `2.78 GiB` 空き（32GB RTX 5090・デスクトップ描画込み）
 - *※ 計測環境は 12V-2x6 安全配慮のため電力上限 **`448.5 W`** 制限下です。定格 `575 W` 時はさらに伸びる見込み（未実測）。*
 
-### Prefill（入力読込）
+### Prefill（入力読込・既定設定）
 
-| 入力長 | 速度 | 所要時間 | 針探索（NIAH） |
-|---|---:|---:|:---:|
-| 26K（初回・探索込み*） | `12,225 t/s` | `2.15秒` | 正解（1/1） |
-| 26K（定常） | **`13,280 t/s`** | `1.98秒` | 正解（1/1） |
-| 88K | `12,740 t/s` | `6.91秒` | 正解（1/1） |
-| 131K | `13,117 t/s` | `9.99秒` | 正解（1/1） |
-| 262K | **`12,995 t/s`** | `20.18秒` | 正解（1/1） |
+| 入力長 | 速度 | 所要時間 |
+|---|---:|---:|
+| 512 | `11,430 t/s` | `0.045秒` |
+| 2K | `12,440 t/s` | `0.16秒` |
+| 8K | **`13,010 t/s`** | `0.63秒` |
+| 32K | `11,970 t/s` | `2.74秒` |
+| 64K | `10,470 t/s` | `6.26秒` |
+| 128K | `8,300 t/s` | `15.8秒` |
+| 262K | `5,850 t/s` | `44.8秒` |
+| 1M | `4,060 t/s` | `246秒` |
 
-*\*初回のみ `cuBLASLt` アルゴリズム探索が走ります（約 0.17 秒）。26K〜262K の全 5 ケースで日本語＋英数字コードの針探索 **5/5（100%）** を確認。*
+*既定では 262K tok まで KV 全体を読みます。`MG_PHOTON_TOP_BLK=512` にすると関連の強い約 8K tok だけを読み、262K で約 `13,000 t/s`、1M で約 `12,350 t/s`（81 秒）になりますが、下表のとおり長文の精度が落ちます。1M のみ HTTP 経由の値。*
 
 ### 長文の精度（2026-12-22 計測）
 
-| 入力長 | 10 件まとめて検索 | 20 件列挙（F1） | 変数を 5 段たどる |
+| 設定・入力長 | 10 件まとめて検索 | 20 件列挙（F1） | 変数を 5 段たどる |
 |---|---:|---:|---:|
-| 本エンジン 8K | `100%` | `100%` | `100%` |
-| 本エンジン 32K | `98%` | `100%` | `100%` |
-| 本エンジン 100K | `77%` | `97%` | `100%` |
-| 本エンジン 250K | `58%` | `82%` | `50%` |
-| 本エンジン 1M | `65%` | `33%` | `100%` |
-| Basalt 0.10.0 100K（fp16 KV） | `100%` | `100%` | `100%` |
-| Basalt 0.10.0 250K（fp16 KV） | `100%` | `100%` | `100%` |
+| **既定** 8K | `100%` | `99%` | `100%` |
+| **既定** 32K | `100%` | `100%` | `100%` |
+| **既定** 100K | `100%` | `100%` | `100%` |
+| **既定** 250K | `100%` | `99%` | `100%` |
+| **既定** 1M | `75%` | 未回答 | `100%` |
+| `TOP_BLK=512` 100K | `77%` | `97%` | `100%` |
+| `TOP_BLK=512` 250K | `58%` | `82%` | `50%` |
+| `TOP_BLK=512` 1M | `65%` | `33%` | `100%` |
+| Basalt 0.10.0 100K・250K（fp16 KV） | `100%` | `100%` | `100%` |
 
-*同じ PC・同じ問題・greedy。各長さ 1〜3 文書の小規模テストです。150 行の票を数える集計問題も試しましたが、本エンジンは出力上限 2,500 tok まで考え続けて未回答になることが多く、思考量の制御が Basalt と異なり公平に比べられないため表から除いています。Basalt は 100K・250K とも全問正解で、本エンジンは KV の近似圧縮のため長くなるほど複数情報の検索・列挙の精度が落ちます。長文で正確さが必要な用途には向きません。*
+*同じ PC・同じ問題・greedy。各長さ 1〜3 文書の小規模テストです。262K を超えると既定でも一部のブロックだけを読むため、精度が落ちます。150 行の票を数える集計問題も試しましたが、修正途中の版で出力上限 2,500 tok まで考え続けて未回答になることが多く、思考量の制御が Basalt と異なり公平に比べられないため、最終版では測らず表から除いています。*
 
-*以前の版には、会話の続きや同じ文書への再質問で直近の文脈が壊れる不具合がありました（SWA リングの上書き）。この版で修正済みです。上の速度表は修正前の計測で、修正後は 1 回の再計測で概ね 2〜7% 低い値でした。*
+*2026-12-22 より前の版には、会話の続きや同じ文書への再質問で直近の文脈が壊れる不具合がありました（SWA リングの上書き）。この版で修正済みです。*
 
 ### 短い入力の Prefill（2026-12-22 更新）
 
@@ -125,34 +130,34 @@ print(resp.choices[0].message.content)
 
 | 項目 | 本エンジン | Basalt 0.10.0 | `muse-inference` 0.1.0rc6 |
 |---|---:|---:|---:|
-| TTFT 220 tok | **`30 ms`** | `71 ms` | `60 ms` |
-| Prefill 3K | **`12,480`** | `10,890` | `7,420` |
-| Prefill 8K | **`13,180`** | `11,430` | `7,080` |
-| Prefill 30K | **`13,150`** | `10,310` | – |
-| Prefill 100K | **`13,100`** | `7,260` | – |
-| Decode コード | **`421`** | `388` | `285` |
-| Decode 英語 | **`264`** | `248` | `176` |
-| Decode 日本語 | `171` | **`175`** | `124` |
+| TTFT 220 tok | **`29 ms`** | `71 ms` | `60 ms` |
+| Prefill 3K | **`12,730`** | `10,890` | `7,420` |
+| Prefill 8K | **`12,780`** | `11,430` | `7,080` |
+| Prefill 30K | **`11,810`** | `10,310` | – |
+| Prefill 100K | **`9,040`** | `7,260` | – |
+| Decode コード | **`425`** | `388` | `285` |
+| Decode 英語 | **`251`** | `248` | `176` |
+| Decode 日本語 | `166` | **`175`** | `124` |
 | Decode JSON | `809` | **`912`** | – |
-| Decode コード @100K ctx | **`292`** | `145` | – |
-| Decode 英語 @100K ctx | **`225`** | `106` | – |
+| Decode コード @100K ctx | **`191`** | `145` | – |
+| Decode 英語 @100K ctx | **`146`** | `106` | – |
 
 *2026-12-22 計測。単位は t/s（TTFT のみ ms）、太字は各行の最速。RTX 5090（`448.5 W` 制限）、1 リクエストずつ、greedy、全て NVFP4 ＋ DFlash-2。JSON 以外は HTTP 経由で、Prefill は入力 tok 数 ÷ 最初の 1 トークンまでの時間（中央値）。Decode は各 6 問 × 400 tok、`@100K ctx` は 1 問 × 500 tok × 2 回。JSON は [Basalt](https://github.com/jesdga95/basalt) 付属の `struct` を各エンジンで直接実行した値で、出力長は異なります（本エンジン 6,219 tok、Basalt 7,456 tok）。*
 
-*Basalt は公式 pack・Windows で、KV `fp16`（262K ctx）と `nvfp4`（1M ctx）の速いほうを掲載（JSON と `@100K ctx` は `fp16` のみ）。`muse-inference` は WSL2・49K ctx で、30K 以上はこの PC では VRAM 不足とみられ除外、JSON は未計測です。本エンジンは KV キャッシュを圧縮する近似方式のため、出力は他と同一ではありません。Basalt の `fp16` KV にはこの近似がなく、長文の精度は Basalt のほうが上です（「長文の精度」参照）。*
+*Basalt は公式 pack・Windows で、KV `fp16`（262K ctx）と `nvfp4`（1M ctx）の速いほうを掲載（JSON と `@100K ctx` は `fp16` のみ）。`muse-inference` は WSL2・49K ctx で、30K 以上はこの PC では VRAM 不足とみられ除外、JSON は未計測です。本エンジンは Global 13 層の KV を 4bit / 3bit に量子化するため、出力は他と同一ではありません。*
 
 ### 他エンジンの公表値との比較（Prefill・t/s・参考）
 
 | エンジン | 512 | 2K | 8K | 32K | 128K |
 |---|---:|---:|---:|---:|---:|
-| 本エンジン | `12,100` | `13,300` | `13,600` | **`13,500`** | **`13,400`** |
-| [mengine](https://github.com/satellitedown/mengine)（既定は改変版の重み） | **`13,589`** | `16,364` | `15,445` | `12,562` | — |
+| 本エンジン | `11,430` | `12,440` | `13,010` | `11,970` | `8,300` |
+| [mengine](https://github.com/satellitedown/mengine)（既定は改変版の重み） | **`13,589`** | `16,364` | `15,445` | **`12,562`** | — |
 | [surya501/muse-glimmer-5090](https://github.com/surya501/muse-glimmer-5090) | `11,119` | `16,101` | **`15,743`** | — | — |
 | [glimmer-rs-5090](https://github.com/jbrower95/glimmer-rs-5090) | — | **`17,730`** | — | — | — |
-| [vLLM 改（mxfp0）](https://github.com/mxfp0/Muse-Glimmer-1.5-30B-NVFP4-RTX-5090) | — | — | — | `10,829` | `9,079`（105K） |
+| [vLLM 改（mxfp0）](https://github.com/mxfp0/Muse-Glimmer-1.5-30B-NVFP4-RTX-5090) | — | — | — | `10,829` | **`9,079`**（105K） |
 | [Meta 公式の公称値](https://research.meta.ai/blog/muse-glimmer-1-5)（NVFP4） | `10,400` | `12,900` | `11,600` | `10,000` | `6,800` |
 
-*本エンジン以外は各プロジェクトの公表値で、環境・電力・測り方は揃っていません。短〜中程度の入力では `mengine`・`surya501`・`glimmer-rs` のほうが速く（`glimmer-rs` は 262K で `5,414 t/s` と公表）、本エンジンは KV キャッシュを圧縮する代わりに長文で速度が落ちにくいのが特徴です。*
+*本エンジン以外は各プロジェクトの公表値で、環境・電力・測り方は揃っていません。`glimmer-rs` は 262K で `5,414 t/s` と公表しています。*
 
 ### Decode（出力生成・`DFlash-2` Tree M=48 + Prompt Lookup）
 
@@ -162,7 +167,6 @@ print(resp.choices[0].message.content)
 | 英語（技術解説・短文） | `212 t/s` | 255 tok 連続生成 |
 | コードリファクタリング | `391 t/s` | Prompt Lookup 併用 |
 | Python コード生成（LRU キャッシュ） | **`581 t/s`** | DFlash-2 Tree 平均 9.4 tok/round |
-| 長文 NIAH 回答（26K〜262K） | `379〜511 t/s` | 262K 時 `507 t/s` |
 | Tool Calling / Vision（API 経由） | `516〜577 t/s` | Vision エンコード `0.64秒`（画像読込時のみ一時VRAM確保） |
 
 ---
@@ -176,11 +180,11 @@ print(resp.choices[0].message.content)
 3. **`DFlash-2` 投機的デコード（Tree M=48 + 131K JA+EN+Code Shortlist）＋ Prompt Lookup**（目標モデルの厳密検証あり。Shortlist はドラフト生成ヘッドのみに使い、最終検証は常に全 202,048 語彙で行うため、Shortlist 外の希少語でも精度劣化はありません）
 
 **完全無劣化（BF16 公式リファレンスとビット完全一致）ではありません。** 次の近似を含みます。
-- **Global 13 層 KV 圧縮（prefill / decode 共通）**：`TQ4-K / TQ3-V` 量子化 ＋ 上位 `512` ブロック（約 `8,192` tok）選択。全トークンに薄く分散した情報を一括集計するタスクではフル KV より落ちる可能性があります。
+- **Global 13 層 KV 圧縮（prefill / decode 共通）**：`TQ4-K / TQ3-V` 量子化。既定では 262K tok まで全ブロックを読み、それを超えると上位 `16,384` ブロック（約 262K tok）だけを選んで読みます。
 - **Attention 入力の W4A4 化**：公式レシピでは `qkvg` / `o` 入力は BF16（W4A16）ですが、本エンジンでは動的 NVFP4（W4A4）にしています。
 - **実行ごとの揺れ**：temperature 0 でも、同じ入力の出力が途中から変わることがあります（48 tok の継続 30 件で、2 回の実行が全文一致したのは 14 件。最初の 1 tok は 30/30 一致）。
 - **プレフィル高速化近似（prefill 専用）**：Attention 内 FP8 E4M3 化＋`ex2.approx`、`BF16` 残差、`M=2688` チャンク共有ブロック選択。
-- **実測済みの整合性**：BF16 Attention 参照（`v3`）との比較では短文 3 タスク（日本語・英語・Python）で **`768/768` トークン（100%）完全一致**、日本語長文 NIAH（`26K / 88K / 131K / 262K`）で **`5/5`（100%）** 正確抽出、HumanEval40（768 tok 上限）で **`85.0%`（34/40, 平均 447 t/s）** を確認済みです。長文全体の PPL や RULER 系集計ベンチは未計測です。
+- **実測済みの整合性**：BF16 Attention 参照（`v3`）との比較では短文 3 タスク（日本語・英語・Python）で **`768/768` トークン（100%）完全一致**、HumanEval40（768 tok 上限）で **`85.0%`（34/40, 平均 447 t/s）** を確認済みです（いずれも 2026-12-22 の更新前の版）。長文全体の PPL は未計測です。
 
 ---
 
@@ -216,9 +220,9 @@ Single-GPU `sm_120a` CUDA inference engine for **Meta Muse Glimmer 1.5 30B NVFP4
 - **Features**: 1,048,576 (1M) context via custom training-free `PHOTON-γ` KV compression, native vision input, tool calling, multi-turn KV prefix reuse, DFlash-2 Tree + Prompt Lookup speculative decoding, OpenAI-compatible API (`http://127.0.0.1:8000/v1`), full Unicode/spaces Windows path support.
 - **Measured (Official Standard Meta NVFP4, `448.5 W` power cap, 1M ctx)**:
   - **Load**: `5.66 s` (`29.04 GiB` VRAM used / `2.78 GiB` free)
-  - **Prefill**: `13,280 t/s` @ `26K` steady · `12,740 t/s` @ `88K` · `13,117 t/s` @ `131K` · `12,995 t/s` @ `262K` (`20.18 s`)
+  - **Prefill**: `13,010 t/s` @ `8K` · `11,970 t/s` @ `32K` · `8,300 t/s` @ `128K` · `5,850 t/s` @ `262K` (default, all KV blocks read up to 262K; `MG_PHOTON_TOP_BLK=512` is faster but loses long-context accuracy)
   - **Short-prompt prefill (2026-12-22)**: `16 ms` @ `111` · `43 ms` @ `511` · `237 ms` @ `3,199` tok (was `238` / `439` / `673 ms`); output is not bit-identical to the previous build
-  - **vs. Basalt 0.10.0 / Meta `muse-inference` 0.1.0rc6 on the same PC** (greedy, single request): decode code `421 / 388 / 285 t/s`, EN `264 / 248 / 176`, JA `171 / 175 / 124`; JSON `809 / 912 / —` (Basalt is faster); prefill @ 100K `13,100 / 7,260 / — t/s`. This engine uses approximate KV compression
-  - **Decode**: `212–214 t/s` (EN/JA prose) · `391 t/s` (code edit) · **`581 t/s`** (Python coding) · `379–511 t/s` (`26K–262K` NIAH)
-  - **Fidelity**: `768/768` (100%) greedy token match vs BF16-attention reference on short EN/JA/Code; `5/5` (100%) NIAH recall up to `262K`.
+  - **vs. Basalt 0.10.0 / Meta `muse-inference` 0.1.0rc6 on the same PC** (greedy, single request): decode code `425 / 388 / 285 t/s`, EN `251 / 248 / 176`, JA `166 / 175 / 124`; JSON `809 / 912 / —` (Basalt is faster); prefill @ 100K `9,040 / 7,260 / — t/s`
+  - **Decode**: `212–214 t/s` (EN/JA prose) · `391 t/s` (code edit) · **`581 t/s`** (Python coding)
+  - **Fidelity**: `768/768` (100%) greedy token match vs BF16-attention reference on short EN/JA/Code; 100% on multi-needle retrieval at `100K` and `250K` (small test).
 - **Quickstart**: Run `setup.bat` → `start.bat`.

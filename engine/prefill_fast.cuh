@@ -19,9 +19,9 @@ static constexpr int PF_TB         = PF_CHUNK >> 3; // 64
 static constexpr int PF_MAX_CHUNK  = 2688; // 21*128; 168*2 = 336 CTAs = 1.98 waves on RTX 5090 (170 SMs, 98.8% SM!)
 static constexpr int PF_TAPS_CAP   = 2048; // == DF_MG_RING_CAP
 static constexpr int PF_SUB_CHUNK  = 512;
-static constexpr int PF_PH_TOP_MAX = 512;
-static constexpr int PF_PH_MAX_BLK = PH_SINK_BLK + PF_PH_TOP_MAX + PH_RECENT_BLK + 172; // 704 (safe for misaligned pos0 + M=2688!)
-static constexpr int PF_PH_MAX_OK  = PF_PH_MAX_BLK * PH_BLK; // 11264
+static constexpr int PF_PH_TOP_MAX = 16384; // 16384 blocks = 262,144 tokens read without block selection
+static constexpr int PF_PH_MAX_BLK = PH_SINK_BLK + PF_PH_TOP_MAX + PH_RECENT_BLK + 172; // tail room is safe for misaligned pos0 + M=2688
+static constexpr int PF_PH_MAX_OK  = PF_PH_MAX_BLK * PH_BLK;
 static constexpr int PF_SWA_MAX_OK = 4864; // 2047 + 2688 = 4735 <= 4864!
 
 // Legacy M=512 GEMM kept for reference parity checks

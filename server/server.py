@@ -69,7 +69,7 @@ CORS_ANY = os.environ.get("MG_CORS_ANY", "0") == "1"
 MAX_BODY_BYTES = 64 * 1024 * 1024
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 CTX_LEN = int(os.environ.get("MG_CTX", "1048576"))
-PHOTON_TOP_BLK = os.environ.get("MG_PHOTON_TOP_BLK", "512")
+PHOTON_TOP_BLK = os.environ.get("MG_PHOTON_TOP_BLK", "16384")
 PHOTON_MIN_BLK = os.environ.get("MG_PHOTON_MIN_BLK", "512")
 PF_CHUNK = os.environ.get("MG_PF_CHUNK", "2688")
 MODEL_ID = os.environ.get("MG_MODEL_ID", "glimmer_1_5")
