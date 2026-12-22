@@ -25,7 +25,7 @@ if errorlevel 2 (
 
 if not exist ".venv\Scripts\python.exe" (
     echo.
-    echo [1/4] Creating Python virtual environment (.venv)...
+    echo [1/4] Creating Python virtual environment ^(.venv^)...
     python -m venv .venv || goto :err
 ) else (
     echo [1/4] Reusing existing .venv
@@ -44,8 +44,8 @@ echo.
 if exist "bin\muse-glimmer-engine.exe" (
     echo [4/4] bin\muse-glimmer-engine.exe already exists, skipping compile.
 ) else (
-    echo [4/4] Compiling CUDA engine (sm_120a)...
-    call build.bat || goto :err
+    echo [4/4] Compiling CUDA engine ^(sm_120a^)...
+    call "%~dp0build.bat" || goto :err
 )
 
 echo.
